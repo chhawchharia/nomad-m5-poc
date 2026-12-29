@@ -885,9 +885,13 @@ func (ar *allocRunner) NetworkStatus() *structs.AllocNetworkStatus {
 func (ar *allocRunner) setIndexes(update *structs.Allocation) {
 	ar.allocLock.Lock()
 	defer ar.allocLock.Unlock()
-	ar.alloc.AllocModifyIndex = update.AllocModifyIndex
-	ar.alloc.ModifyIndex = update.ModifyIndex
-	ar.alloc.ModifyTime = update.ModifyTime
+	// Alloc returns a pointer that readers may still hold after releasing the lock.
+	// Only these three scalar fields change on reconnect.
+	next := *ar.alloc
+	next.AllocModifyIndex = update.AllocModifyIndex
+	next.ModifyIndex = update.ModifyIndex
+	next.ModifyTime = update.ModifyTime
+	ar.alloc = &next
 }
 
 // AllocState returns a copy of allocation state including a snapshot of task
@@ -900,7 +904,7 @@ func (ar *allocRunner) AllocState() *state.State {
 	// If TaskStateUpdated has not been called yet, ar.state.TaskStates
 	// won't be set as it is not the canonical source of TaskStates.
 	if len(state.TaskStates) == 0 {
-		ar.state.TaskStates = make(map[string]*structs.TaskState, len(ar.tasks))
+		state.TaskStates = make(map[string]*structs.TaskState, len(ar.tasks))
 		for k, tr := range ar.tasks {
 			state.TaskStates[k] = tr.TaskState()
 		}

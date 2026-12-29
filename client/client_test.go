@@ -2029,8 +2029,10 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 	// Create the unknown version of the alloc from the running one, update state
 	// to simulate what reconciler would have done, and then send to the client.
 	unknownAlloc, err := state.AllocByID(nil, runningAlloc.ID)
-	require.Equal(t, structs.AllocClientStatusRunning, unknownAlloc.ClientStatus)
 	require.NoError(t, err)
+	require.Equal(t, structs.AllocClientStatusRunning, unknownAlloc.ClientStatus)
+	// The state store also serves this allocation to the live client.
+	unknownAlloc = unknownAlloc.Copy()
 	unknownAlloc.ClientStatus = structs.AllocClientStatusUnknown
 	unknownAlloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
 	err = state.UpsertAllocs(structs.MsgTypeTestSetup, runningAlloc.AllocModifyIndex+1, []*structs.Allocation{unknownAlloc})

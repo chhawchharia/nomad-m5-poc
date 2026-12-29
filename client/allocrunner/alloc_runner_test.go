@@ -2130,7 +2130,8 @@ func TestAllocRunner_Reconnect(t *testing.T) {
 				taskRunner.UpdateState(tc.taskState, tc.taskEvent)
 			}
 
-			update := ar.Alloc().Copy()
+			before := ar.Alloc()
+			update := before.Copy()
 
 			update.ClientStatus = structs.AllocClientStatusUnknown
 			update.AllocModifyIndex = original.AllocModifyIndex + 10
@@ -2141,6 +2142,11 @@ func TestAllocRunner_Reconnect(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Equal(t, tc.clientStatus, ar.AllocState().ClientStatus)
+
+			// A reader can still hold the previous allocation after reconnect.
+			require.Equal(t, original.AllocModifyIndex, before.AllocModifyIndex)
+			require.Equal(t, original.ModifyIndex, before.ModifyIndex)
+			require.Equal(t, original.ModifyTime, before.ModifyTime)
 
 			// Make sure the runner's alloc indexes match the update.
 			require.Equal(t, update.AllocModifyIndex, ar.Alloc().AllocModifyIndex)
