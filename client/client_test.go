@@ -972,8 +972,10 @@ func TestClient_AddAllocError(t *testing.T) {
 	testutil.WaitForResult(func() (bool, error) {
 		c1.allocLock.RLock()
 		ar := c1.allocs[alloc1.ID]
-		_, isInvalid := c1.invalidAllocs[alloc1.ID]
 		c1.allocLock.RUnlock()
+		c1.invalidAllocsLock.Lock()
+		_, isInvalid := c1.invalidAllocs[alloc1.ID]
+		c1.invalidAllocsLock.Unlock()
 		if ar != nil {
 			return false, fmt.Errorf("expected nil alloc runner")
 		}
@@ -2054,8 +2056,10 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 	testutil.WaitForResult(func() (result bool, stateErr error) {
 		c1.allocLock.RLock()
 		runner = c1.allocs[unknownAlloc.ID]
-		_, invalid = c1.invalidAllocs[unknownAlloc.ID]
 		c1.allocLock.RUnlock()
+		c1.invalidAllocsLock.Lock()
+		_, invalid = c1.invalidAllocs[unknownAlloc.ID]
+		c1.invalidAllocsLock.Unlock()
 
 		finalAlloc, stateErr = state.AllocByID(nil, unknownAlloc.ID)
 		result = structs.AllocClientStatusRunning == finalAlloc.ClientStatus
