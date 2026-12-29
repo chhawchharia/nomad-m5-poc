@@ -921,13 +921,14 @@ func TestClient_AddAllocError(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)
 
-	s1, _, cleanupS1 := testServer(t, nil)
+	s1, addr, cleanupS1 := testServer(t, nil)
 	defer cleanupS1()
 	testutil.WaitForLeader(t, s1.RPC)
 
 	c1, cleanupC1 := TestClient(t, func(c *config.Config) {
 		c.DevMode = false
-		c.RPCHandler = s1
+		// Use loopback RPC so client canonicalization cannot mutate server state.
+		c.Servers = []string{addr}
 	})
 	defer cleanupC1()
 
@@ -1986,13 +1987,14 @@ func Test_verifiedTasks(t *testing.T) {
 func TestClient_ReconnectAllocs(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, _, cleanupS1 := testServer(t, nil)
+	s1, addr, cleanupS1 := testServer(t, nil)
 	defer cleanupS1()
 	testutil.WaitForLeader(t, s1.RPC)
 
 	c1, cleanupC1 := TestClient(t, func(c *config.Config) {
 		c.DevMode = false
-		c.RPCHandler = s1
+		// Use loopback RPC so client canonicalization cannot mutate server state.
+		c.Servers = []string{addr}
 	})
 	defer cleanupC1()
 
