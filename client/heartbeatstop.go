@@ -47,8 +47,11 @@ func newHeartbeatStop(
 // allocation to be stopped if the taskgroup is configured appropriately
 func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 	tg := allocTaskGroup(alloc)
-	if tg.StopAfterClientDisconnect != nil {
-		h.allocHookCh <- alloc
+	if tg.StopAfterClientDisconnect != nil && *tg.StopAfterClientDisconnect > 0 {
+		select {
+		case h.allocHookCh <- alloc:
+		case <-h.shutdownCh:
+		}
 	}
 }
 
@@ -56,7 +59,7 @@ func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 // past that it should be prevented from restarting
 func (h *heartbeatStop) shouldStop(alloc *structs.Allocation) bool {
 	tg := allocTaskGroup(alloc)
-	if tg.StopAfterClientDisconnect != nil {
+	if tg.StopAfterClientDisconnect != nil && *tg.StopAfterClientDisconnect > 0 {
 		return h.shouldStopAfter(time.Now(), *tg.StopAfterClientDisconnect)
 	}
 	return false
@@ -76,53 +79,35 @@ func (h *heartbeatStop) watch() {
 	// If we never manage to successfully contact the server, we want to stop our allocs
 	// after duration + start time
 	h.setLastOk(time.Now())
-	stop := make(chan string, 1)
-	var now time.Time
-	var interval time.Duration
-	checkAllocs := false
-
 	for {
-		// minimize the interval
-		interval = 5 * time.Second
+		interval := 5 * time.Second
 		for _, t := range h.allocInterval {
 			if t < interval {
 				interval = t
 			}
 		}
 
-		checkAllocs = false
-		timeout := time.After(interval)
-
 		select {
-		case allocID := <-stop:
-			if err := h.stopAlloc(allocID); err != nil {
+		case alloc := <-h.allocHookCh:
+			h.allocInterval[alloc.ID] = *allocTaskGroup(alloc).StopAfterClientDisconnect
+			continue
+		case <-h.shutdownCh:
+			return
+		case <-time.After(interval):
+		}
+
+		// Process expirations here. Sending a second ID to our own
+		// single-slot queue blocked the only consumer.
+		now := time.Now()
+		for allocID, d := range h.allocInterval {
+			if !h.shouldStopAfter(now, d) {
+				continue
+			}
+			if err := h.stopAlloc(allocID); err != nil && !structs.IsErrUnknownAllocation(err) {
 				h.logger.Warn("error stopping on heartbeat timeout", "alloc", allocID, "error", err)
 				continue
 			}
 			delete(h.allocInterval, allocID)
-
-		case alloc := <-h.allocHookCh:
-			tg := allocTaskGroup(alloc)
-			if tg.StopAfterClientDisconnect != nil {
-				h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
-			}
-
-		case <-timeout:
-			checkAllocs = true
-
-		case <-h.shutdownCh:
-			return
-		}
-
-		if !checkAllocs {
-			continue
-		}
-
-		now = time.Now()
-		for allocID, d := range h.allocInterval {
-			if h.shouldStopAfter(now, d) {
-				stop <- allocID
-			}
 		}
 	}
 }

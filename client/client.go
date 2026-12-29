@@ -2730,10 +2730,12 @@ func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string) error 
 	// Store the alloc runner.
 	c.allocs[alloc.ID] = ar
 
-	// Maybe mark the alloc for halt on missing server heartbeats
-	c.heartbeatStop.allocHook(alloc)
-
-	go ar.Run()
+	// Register before Run, but never wait for the watcher while holding
+	// allocLock. It may need the same lock to find an expired runner.
+	go func() {
+		c.heartbeatStop.allocHook(alloc)
+		ar.Run()
+	}()
 	return nil
 }
 
