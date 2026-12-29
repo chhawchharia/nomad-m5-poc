@@ -22,3 +22,23 @@ func TestCpuStatsPercent(t *testing.T) {
 		t.Fatalf("expected: %v, actual: %v", expectedPercent, percent)
 	}
 }
+
+// Fingerprinters can update the shared capacity while clients read CPU usage.
+func TestConcurrentCpuTotalTicks(t *testing.T) {
+	defer SetCpuTotalTicks(CpuTotalTicks())
+	SetCpuTotalTicks(1000)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			SetCpuTotalTicks(2000)
+		}
+	}()
+	for i := 0; i < 1000; i++ {
+		if n := CpuTotalTicks(); n != 1000 && n != 2000 {
+			t.Errorf("unexpected CPU capacity %d", n)
+			break
+		}
+	}
+	<-done
+}
