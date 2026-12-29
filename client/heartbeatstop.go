@@ -17,7 +17,7 @@ type heartbeatStop struct {
 	lastOk        time.Time
 	startupGrace  time.Time
 	allocInterval map[string]time.Duration
-	allocHookCh   chan *structs.Allocation
+	wake          chan struct{}
 	getRunner     func(string) (interfaces.AllocRunner, error)
 	logger        hclog.InterceptLogger
 	shutdownCh    chan struct{}
@@ -33,7 +33,7 @@ func newHeartbeatStop(
 	h := &heartbeatStop{
 		startupGrace:  time.Now().Add(timeout),
 		allocInterval: make(map[string]time.Duration),
-		allocHookCh:   make(chan *structs.Allocation),
+		wake:          make(chan struct{}, 1),
 		getRunner:     getRunner,
 		logger:        logger,
 		shutdownCh:    shutdownCh,
@@ -47,8 +47,17 @@ func newHeartbeatStop(
 // allocation to be stopped if the taskgroup is configured appropriately
 func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 	tg := allocTaskGroup(alloc)
-	if tg.StopAfterClientDisconnect != nil {
-		h.allocHookCh <- alloc
+	if tg.StopAfterClientDisconnect == nil || *tg.StopAfterClientDisconnect <= 0 {
+		return
+	}
+	// The caller may hold Client.allocLock. The watcher needs that lock to
+	// look up a runner, so registration must never wait for the watcher.
+	h.lock.Lock()
+	h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
+	h.lock.Unlock()
+	select {
+	case h.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -56,7 +65,7 @@ func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 // past that it should be prevented from restarting
 func (h *heartbeatStop) shouldStop(alloc *structs.Allocation) bool {
 	tg := allocTaskGroup(alloc)
-	if tg.StopAfterClientDisconnect != nil {
+	if tg.StopAfterClientDisconnect != nil && *tg.StopAfterClientDisconnect > 0 {
 		return h.shouldStopAfter(time.Now(), *tg.StopAfterClientDisconnect)
 	}
 	return false
@@ -70,59 +79,55 @@ func (h *heartbeatStop) shouldStopAfter(now time.Time, interval time.Duration) b
 	return now.After(lastOk.Add(interval))
 }
 
-// watch is a loop that checks for allocations that should be stopped. It also manages the
-// registration of allocs to be stopped in a single thread.
+// watch is the sole consumer of expiry events. Process all due entries
+// directly instead of sending to a channel drained by this same goroutine.
 func (h *heartbeatStop) watch() {
-	// If we never manage to successfully contact the server, we want to stop our allocs
-	// after duration + start time
 	h.setLastOk(time.Now())
-	stop := make(chan string, 1)
-	var now time.Time
-	var interval time.Duration
-	checkAllocs := false
-
 	for {
-		// minimize the interval
-		interval = 5 * time.Second
-		for _, t := range h.allocInterval {
-			if t < interval {
-				interval = t
+		interval := 5 * time.Second
+		h.lock.RLock()
+		for _, d := range h.allocInterval {
+			if d < interval {
+				interval = d
 			}
 		}
+		h.lock.RUnlock()
 
-		checkAllocs = false
-		timeout := time.After(interval)
-
+		timer := time.NewTimer(interval)
 		select {
-		case allocID := <-stop:
-			if err := h.stopAlloc(allocID); err != nil {
-				h.logger.Warn("error stopping on heartbeat timeout", "alloc", allocID, "error", err)
+		case <-h.shutdownCh:
+			timer.Stop()
+			return
+		case <-h.wake:
+			timer.Stop()
+		case <-timer.C:
+		}
+
+		// Never hold h.lock across a runner lookup or Destroy. A slow
+		// lookup must not prevent concurrent registration or heartbeats.
+		now := time.Now()
+		var due []string
+		h.lock.RLock()
+		for id, d := range h.allocInterval {
+			if now.After(h.lastOk.Add(d)) {
+				due = append(due, id)
+			}
+		}
+		h.lock.RUnlock()
+
+		for _, id := range due {
+			select {
+			case <-h.shutdownCh:
+				return
+			default:
+			}
+			if err := h.stopAlloc(id); err != nil && !structs.IsErrUnknownAllocation(err) {
+				h.logger.Warn("error stopping on heartbeat timeout", "alloc", id, "error", err)
 				continue
 			}
-			delete(h.allocInterval, allocID)
-
-		case alloc := <-h.allocHookCh:
-			tg := allocTaskGroup(alloc)
-			if tg.StopAfterClientDisconnect != nil {
-				h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
-			}
-
-		case <-timeout:
-			checkAllocs = true
-
-		case <-h.shutdownCh:
-			return
-		}
-
-		if !checkAllocs {
-			continue
-		}
-
-		now = time.Now()
-		for allocID, d := range h.allocInterval {
-			if h.shouldStopAfter(now, d) {
-				stop <- allocID
-			}
+			h.lock.Lock()
+			delete(h.allocInterval, id)
+			h.lock.Unlock()
 		}
 	}
 }

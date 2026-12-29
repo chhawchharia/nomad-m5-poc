@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/nomad/ci"
+	"github.com/hashicorp/nomad/client/allocrunner"
+	"github.com/hashicorp/nomad/client/allocrunner/interfaces"
 	"github.com/hashicorp/nomad/client/config"
 	"github.com/hashicorp/nomad/helper/uuid"
 	"github.com/hashicorp/nomad/nomad/structs"
@@ -22,8 +24,17 @@ func TestHeartbeatStop_allocHook(t *testing.T) {
 	defer cleanupS1()
 	testutil.WaitForLeader(t, server.RPC)
 
+	created := make(chan interfaces.AllocRunner, 1)
 	client, cleanupC1 := TestClient(t, func(c *config.Config) {
 		c.RPCHandler = server
+		// Capture the runner before GC can remove it from the client map.
+		c.AllocRunnerFactory = func(cfg *config.AllocRunnerConfig) (interfaces.AllocRunner, error) {
+			ar, err := allocrunner.NewAllocRunner(cfg)
+			if err == nil {
+				created <- ar
+			}
+			return ar, err
+		}
 	})
 	defer cleanupC1()
 
@@ -47,23 +58,14 @@ func TestHeartbeatStop_allocHook(t *testing.T) {
 		},
 	}
 
-	// alloc added to heartbeatStop.allocs
+	// Observe expiry via the runner. Do not read the watcher's map or
+	// the client's allocs without synchronization.
 	err := client.addAlloc(alloc, "")
 	require.NoError(t, err)
-	testutil.WaitForResult(func() (bool, error) {
-		_, ok := client.heartbeatStop.allocInterval[alloc.ID]
-		return ok, nil
-	}, func(err error) {
-		require.NoError(t, err)
-	})
-
-	// the tiny lease causes the watch loop to destroy it
-	testutil.WaitForResult(func() (bool, error) {
-		_, ok := client.heartbeatStop.allocInterval[alloc.ID]
-		return !ok, nil
-	}, func(err error) {
-		require.NoError(t, err)
-	})
-
-	require.Empty(t, client.allocs[alloc.ID])
+	ar := <-created
+	select {
+	case <-ar.DestroyCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner was not destroyed")
+	}
 }
